@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
+import readXlsxFile from 'read-excel-file/browser'
 import './App.css'
 
-type Page = 'dashboard' | 'kunjungan' | 'verifikasi' | 'tugas' | 'pemohon' | 'proses' | 'hasil' | 'kepuasan' | 'laporan'
+type Page = 'dashboard' | 'kunjungan' | 'verifikasi' | 'tugas' | 'disabilitas' | 'pemohon' | 'proses' | 'hasil' | 'kepuasan' | 'laporan'
 type Status = 'Menunggu' | 'Dalam Proses' | 'Selesai'
 type Applicant = { id:number; name:string; nik:string; village:string; service:string; date:string; status:Status }
 type VisitStatus = 'Menunggu Verifikasi' | 'Dijadwalkan' | 'Ditolak' | 'Selesai'
 type Visit = { id:number; name:string; nik:string; age:number; category:string; address:string; village:string; companion:string; phone:string; note:string; schedule:string; officer:string; status:VisitStatus }
+type DisabilityPerson = { id:number; name:string; nik:string; birthPlace:string; birthDate:string; gender:string; address:string; disability:string }
 
 const initialApplicants: Applicant[] = [
   { id:1,name:'Andi Saputra',nik:'2171011204900001',village:'Sagulung Kota',service:'Aktivasi IKD',date:'2026-11-12',status:'Selesai' },
@@ -23,6 +25,7 @@ const menu:{id:Page;label:string;icon:string}[] = [
   {id:'proses',label:'Dalam Proses',icon:'clock'},{id:'hasil',label:'Hasil Pelayanan',icon:'check'},
   {id:'kunjungan',label:'Jemput Bola IKD',icon:'home'},{id:'verifikasi',label:'Verifikasi Kunjungan',icon:'shield'},
   {id:'tugas',label:'Tugas Kunjungan',icon:'clock'},
+  {id:'disabilitas',label:'Data Disabilitas',icon:'users'},
   {id:'kepuasan',label:'Kepuasan',icon:'heart'},{id:'laporan',label:'Laporan',icon:'chart'},
 ]
 
@@ -35,6 +38,7 @@ function Icon({name,size=22}:{name:string;size?:number}) {
     heart:<path d="M12 20S4 16 4 9.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8 2.5C20 16 12 20 12 20Z"/>,
     chart:<><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></>,plus:<path d="M12 5v14M5 12h14"/>,
     search:<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></>,download:<><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14"/></>,
+    upload:<><path d="M12 16V4m0 0 4 4m-4-4-4 4M5 21h14"/></>,
     menu:<path d="M4 7h16M4 12h16M4 17h16"/>,close:<path d="m6 6 12 12M18 6 6 18"/>,arrow:<path d="m9 18 6-6-6-6"/>,
     shield:<><path d="M12 3 5 6v5c0 4.5 2.8 8 7 10 4.2-2 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></>,
   }
@@ -47,6 +51,7 @@ export default function App(){
   const [authenticated,setAuthenticated]=useState(false)
   const [page,setPage]=useState<Page>('dashboard'),[applicants,setApplicants]=useState(initialApplicants)
   const [visits,setVisits]=useState(initialVisits)
+  const [disabilities,setDisabilities]=useState<DisabilityPerson[]>([])
   const [query,setQuery]=useState(''),[period,setPeriod]=useState('Bulan Ini'),[mobileMenu,setMobileMenu]=useState(false)
   const [modal,setModal]=useState(false),[notice,setNotice]=useState('')
   const filtered=useMemo(()=>applicants.filter(a=>`${a.name} ${a.nik} ${a.village} ${a.service}`.toLowerCase().includes(query.toLowerCase())),[applicants,query])
@@ -72,7 +77,7 @@ export default function App(){
     </aside>{mobileMenu&&<button className="backdrop" aria-label="Tutup menu" onClick={()=>setMobileMenu(false)}/>} 
     <main><header className="topbar"><button className="menu-button" onClick={()=>setMobileMenu(true)} aria-label="Buka menu"><Icon name="menu"/></button><div><p>Sistem Monitoring Pelayanan IKD</p><strong>Kecamatan Sagulung</strong></div><div className="user"><span>AD</span><div><strong>Administrator</strong><small>Operator Kecamatan</small></div><button className="logout-button" onClick={()=>setAuthenticated(false)}>Keluar</button></div></header>
       {notice&&<div className={`toast ${notice.includes('wajib')?'error':''}`}>{notice}</div>}
-      {page==='dashboard'?<Dashboard period={period} setPeriod={setPeriod} applicants={applicants} changePage={changePage} openModal={()=>setModal(true)}/>:<PageContent page={page} data={listData} query={query} setQuery={setQuery} applicants={applicants} setApplicants={setApplicants} visits={visits} setVisits={setVisits} openModal={()=>setModal(true)} exportCsv={exportCsv} notify={setNotice}/>} 
+      {page==='dashboard'?<Dashboard period={period} setPeriod={setPeriod} applicants={applicants} changePage={changePage} openModal={()=>setModal(true)}/>:<PageContent page={page} data={listData} query={query} setQuery={setQuery} applicants={applicants} setApplicants={setApplicants} visits={visits} setVisits={setVisits} disabilities={disabilities} setDisabilities={setDisabilities} openModal={()=>setModal(true)} exportCsv={exportCsv} notify={setNotice}/>}
       <footer><div className="footer-brand"><Icon name="home"/><strong>RAMAH IKD</strong></div><p>Layanan Kependudukan Kecamatan Sagulung</p><span>Dashboard internal • Data terlindungi • 2026</span></footer>
     </main>
     {modal&&<div className="modal-wrap"><button className="modal-backdrop" aria-label="Tutup" onClick={()=>setModal(false)}/><form className="modal" onSubmit={addApplicant}><div className="modal-head"><div><span>REGISTRASI BARU</span><h2>Tambah Pemohon</h2></div><button type="button" onClick={()=>setModal(false)} aria-label="Tutup"><Icon name="close"/></button></div>
@@ -102,14 +107,53 @@ function Stat({icon,value,label,tone,note}:{icon:string;value:string;label:strin
 function CardTitle({eyebrow,title,action,onClick}:{eyebrow:string;title:string;action?:string;onClick?:()=>void}){return <div className="card-title"><div><span>{eyebrow}</span><h2>{title}</h2></div>{action&&<button onClick={onClick}>{action}<Icon name="arrow" size={17}/></button>}</div>}
 function BarChart(){return <div className="chart-wrap"><div className="chart"><div className="chart-y"><span>200</span><span>150</span><span>100</span><span>50</span><span>0</span></div><div className="bars">{months.map(([m,t,d])=><div className="bar-group" key={m}><div className="bar-pair"><i style={{height:`${t/2}px`}} data-value={t}/><i style={{height:`${d/2}px`}} data-value={d}/></div><span>{m}</span></div>)}</div></div><div className="chart-legend"><span><i/>Jumlah Pemohon</span><span><i/>Pelayanan Selesai</span></div></div>}
 
-function PageContent({page,data,query,setQuery,applicants,setApplicants,visits,setVisits,openModal,exportCsv,notify}:{page:Page;data:Applicant[];query:string;setQuery:(v:string)=>void;applicants:Applicant[];setApplicants:React.Dispatch<React.SetStateAction<Applicant[]>>;visits:Visit[];setVisits:React.Dispatch<React.SetStateAction<Visit[]>>;openModal:()=>void;exportCsv:()=>void;notify:(v:string)=>void}){
+function PageContent({page,data,query,setQuery,applicants,setApplicants,visits,setVisits,disabilities,setDisabilities,openModal,exportCsv,notify}:{page:Page;data:Applicant[];query:string;setQuery:(v:string)=>void;applicants:Applicant[];setApplicants:React.Dispatch<React.SetStateAction<Applicant[]>>;visits:Visit[];setVisits:React.Dispatch<React.SetStateAction<Visit[]>>;disabilities:DisabilityPerson[];setDisabilities:React.Dispatch<React.SetStateAction<DisabilityPerson[]>>;openModal:()=>void;exportCsv:()=>void;notify:(v:string)=>void}){
   if(page==='kunjungan')return <VisitForm setVisits={setVisits} notify={notify}/>
   if(page==='verifikasi')return <VisitVerification visits={visits} setVisits={setVisits} notify={notify}/>
   if(page==='tugas')return <VisitTasks visits={visits} setVisits={setVisits} notify={notify}/>
-  const titles:Record<Page,[string,string]>={dashboard:['',''],kunjungan:['',''],verifikasi:['',''],tugas:['',''],pemohon:['Data Pemohon','Kelola seluruh permohonan pelayanan IKD.'],proses:['Dalam Proses','Pantau permohonan yang sedang ditangani.'],hasil:['Hasil Pelayanan','Daftar pelayanan IKD yang telah selesai.'],kepuasan:['',''],laporan:['','']}
+  if(page==='disabilitas')return <DisabilityData data={disabilities} setData={setDisabilities} notify={notify}/>
+  const titles:Record<Page,[string,string]>={dashboard:['',''],kunjungan:['',''],verifikasi:['',''],tugas:['',''],disabilitas:['',''],pemohon:['Data Pemohon','Kelola seluruh permohonan pelayanan IKD.'],proses:['Dalam Proses','Pantau permohonan yang sedang ditangani.'],hasil:['Hasil Pelayanan','Daftar pelayanan IKD yang telah selesai.'],kepuasan:['',''],laporan:['','']}
   if(page==='kepuasan')return <Satisfaction/>;if(page==='laporan')return <Report applicants={applicants} exportCsv={exportCsv}/>
   const updateStatus=(id:number,status:Status)=>setApplicants(a=>a.map(x=>x.id===id?{...x,status}:x))
   return <div className="content inner-page"><div className="page-heading"><div><span>PELAYANAN IKD</span><h1>{titles[page][0]}</h1><p>{titles[page][1]}</p></div><button className="button primary" onClick={openModal}><Icon name="plus"/>Registrasi Pemohon</button></div><section className="card table-card"><div className="table-tools"><label className="search"><Icon name="search"/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Cari nama, NIK, kelurahan, atau layanan..."/></label><span>{data.length} data ditemukan</span></div><ApplicantTable data={data} updateStatus={updateStatus}/>{!data.length&&<div className="empty"><Icon name="search" size={32}/><strong>Data tidak ditemukan</strong><span>Coba kata pencarian lain.</span></div>}</section></div>
+}
+
+function DisabilityData({data,setData,notify}:{data:DisabilityPerson[];setData:React.Dispatch<React.SetStateAction<DisabilityPerson[]>>;notify:(v:string)=>void}){
+  const [query,setQuery]=useState('')
+  const [fileName,setFileName]=useState('')
+  const [invalidNik,setInvalidNik]=useState(0)
+  const filtered=data.filter(person=>`${person.name} ${person.nik} ${person.address} ${person.disability}`.toLowerCase().includes(query.toLowerCase()))
+  const normalize=(value:unknown)=>String(value??'').trim().toLowerCase()
+  const displayDate=(value:unknown)=>value instanceof Date?value.toISOString().slice(0,10):String(value??'').trim()
+  async function upload(file?:File){
+    if(!file)return
+    if(!file.name.toLowerCase().endsWith('.xlsx')){notify('File wajib berformat .xlsx.');return}
+    if(file.size>5*1024*1024){notify('Ukuran file maksimal 5 MB.');return}
+    try{
+      const sheets=await readXlsxFile(file)
+      const rows=sheets.find(sheet=>sheet.sheet.toUpperCase()==='SAGULUNG')?.data??sheets[0]?.data??[]
+      const headerIndex=rows.findIndex(row=>row.some(cell=>normalize(cell)==='nama')&&row.some(cell=>normalize(cell)==='nik')&&row.some(cell=>normalize(cell)==='ragam disabilitas'))
+      if(headerIndex<0)throw new Error('Header Nama, NIK, dan Ragam Disabilitas tidak ditemukan.')
+      const headers=rows[headerIndex].map(normalize)
+      const column=(name:string)=>headers.indexOf(name)
+      const required=['nama','nik','tempat lahir','tgl lahir','jenis kelamin','alamat','ragam disabilitas']
+      if(required.some(name=>column(name)<0))throw new Error('Kolom Excel tidak sesuai format data disabilitas.')
+      let badNik=0
+      const imported=rows.slice(headerIndex+1).filter(row=>String(row[column('nama')]??'').trim()).map((row,index)=>{
+        const nik=String(row[column('nik')]??'').replace(/\.0$/,'').trim()
+        if(!/^\d{16}$/.test(nik))badNik++
+        return {id:Date.now()+index,name:String(row[column('nama')]??'').trim(),nik,birthPlace:String(row[column('tempat lahir')]??'').trim(),birthDate:displayDate(row[column('tgl lahir')]),gender:String(row[column('jenis kelamin')]??'').trim(),address:String(row[column('alamat')]??'').trim(),disability:String(row[column('ragam disabilitas')]??'').trim()}
+      })
+      if(!imported.length)throw new Error('Tidak ada baris data yang dapat diimpor.')
+      setData(imported);setFileName(file.name);setInvalidNik(badNik);notify(`${imported.length} data disabilitas berhasil diimpor.`);setTimeout(()=>notify(''),3500)
+    }catch(error){notify(error instanceof Error?error.message:'File Excel gagal dibaca.')}
+  }
+  return <div className="content inner-page"><div className="page-heading"><div><span>DATA PENDUKUNG PELAYANAN</span><h1>Data Penyandang Disabilitas</h1><p>Impor data Excel untuk mendukung layanan kunjungan rumah dan IKD.</p></div><label className="button primary upload-button"><Icon name="upload"/>Unggah Excel<input type="file" accept=".xlsx" onChange={event=>{void upload(event.target.files?.[0]);event.target.value=''}}/></label></div>
+    <section className="card import-note"><Icon name="shield" size={22}/><div><strong>Diproses hanya di perangkat ini</strong><span>File tidak dikirim ke server. NIK disamarkan pada tampilan.</span></div></section>
+    {data.length>0&&<section className="import-summary"><div className="card"><span>Total data</span><strong>{data.length}</strong></div><div className="card"><span>File aktif</span><strong>{fileName}</strong></div><div className="card"><span>NIK perlu diperiksa</span><strong>{invalidNik}</strong></div></section>}
+    <section className="card table-card disability-table"><div className="table-tools"><label className="search"><Icon name="search"/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Cari nama, alamat, atau ragam disabilitas..."/></label><span>{filtered.length} data ditemukan</span></div>
+      {filtered.length?<div className="table-scroll"><table><thead><tr><th>Nama / NIK</th><th>Tempat, Tanggal Lahir</th><th>Jenis Kelamin</th><th>Alamat</th><th>Ragam Disabilitas</th></tr></thead><tbody>{filtered.map(person=><tr key={person.id}><td><strong>{person.name}</strong><small>{/^\d{16}$/.test(person.nik)?maskNik(person.nik):'NIK perlu diperiksa'}</small></td><td>{person.birthPlace}<small>{person.birthDate||'Tanggal tidak tersedia'}</small></td><td>{person.gender}</td><td>{person.address||'Alamat tidak tersedia'}</td><td><span className="disability-tag">{person.disability||'Belum diisi'}</span></td></tr>)}</tbody></table></div>:<div className="empty"><Icon name="users" size={34}/><strong>Belum ada data disabilitas</strong><span>Unggah file Excel dengan format data Kecamatan Sagulung.</span></div>}
+    </section></div>
 }
 function ApplicantTable({data,updateStatus}:{data:Applicant[];updateStatus?:(id:number,status:Status)=>void}){return <div className="table-scroll"><table><thead><tr><th>Pemohon</th><th>Kelurahan</th><th>Layanan</th><th>Tanggal</th><th>Status</th>{updateStatus&&<th>Aksi</th>}</tr></thead><tbody>{data.map(a=><tr key={a.id}><td><strong>{a.name}</strong><small>{maskNik(a.nik)}</small></td><td>{a.village}</td><td>{a.service}</td><td>{niceDate(a.date)}</td><td><span className={`badge ${a.status.toLowerCase().replace(' ','-')}`}>{a.status}</span></td>{updateStatus&&<td><select className="status-select" value={a.status} onChange={e=>updateStatus(a.id,e.target.value as Status)} aria-label={`Ubah status ${a.name}`}><option>Menunggu</option><option>Dalam Proses</option><option>Selesai</option></select></td>}</tr>)}</tbody></table></div>}
 
