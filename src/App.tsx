@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import readXlsxFile from 'read-excel-file/browser'
 import './App.css'
@@ -8,7 +8,8 @@ type Status = 'Menunggu' | 'Dalam Proses' | 'Selesai'
 type Applicant = { id:number; name:string; nik:string; village:string; service:string; date:string; status:Status }
 type VisitStatus = 'Menunggu Verifikasi' | 'Dijadwalkan' | 'Ditolak' | 'Selesai'
 type Visit = { id:number; name:string; nik:string; age:number; category:string; address:string; village:string; companion:string; phone:string; note:string; schedule:string; officer:string; status:VisitStatus }
-type DisabilityPerson = { id:number; name:string; nik:string; birthPlace:string; birthDate:string; gender:string; address:string; disability:string }
+type DisabilityPerson = { id:number; name:string; nikMasked:string; birthPlace:string; birthDate:string; gender:string; address:string; disability:string }
+type DisabilityImport = Omit<DisabilityPerson,'id'|'nikMasked'> & { nik:string }
 
 const initialApplicants: Applicant[] = [
   { id:1,name:'Andi Saputra',nik:'2171011204900001',village:'Sagulung Kota',service:'Aktivasi IKD',date:'2026-11-12',status:'Selesai' },
@@ -48,12 +49,13 @@ const maskNik=(nik:string)=>`${nik.slice(0,4)}••••••••${nik.slic
 const niceDate=(date:string)=>new Intl.DateTimeFormat('id-ID',{day:'2-digit',month:'short',year:'numeric'}).format(new Date(`${date}T00:00:00`))
 
 export default function App(){
-  const [authenticated,setAuthenticated]=useState(false)
+  const [authenticated,setAuthenticated]=useState<boolean|null>(null)
   const [page,setPage]=useState<Page>('dashboard'),[applicants,setApplicants]=useState(initialApplicants)
   const [visits,setVisits]=useState(initialVisits)
   const [disabilities,setDisabilities]=useState<DisabilityPerson[]>([])
   const [query,setQuery]=useState(''),[period,setPeriod]=useState('Bulan Ini'),[mobileMenu,setMobileMenu]=useState(false)
   const [modal,setModal]=useState(false),[notice,setNotice]=useState('')
+  useEffect(()=>{fetch('/api/auth/me').then(response=>response.json()).then(result=>setAuthenticated(Boolean(result.authenticated))).catch(()=>setAuthenticated(false))},[])
   const filtered=useMemo(()=>applicants.filter(a=>`${a.name} ${a.nik} ${a.village} ${a.service}`.toLowerCase().includes(query.toLowerCase())),[applicants,query])
   const changePage=(next:Page)=>{setPage(next);setMobileMenu(false);setQuery('')}
   function addApplicant(e:FormEvent<HTMLFormElement>){
@@ -69,13 +71,15 @@ export default function App(){
   }
   const statusFilter:Partial<Record<Page,Status>>={proses:'Dalam Proses',hasil:'Selesai'}
   const listData=statusFilter[page]?filtered.filter(a=>a.status===statusFilter[page]):filtered
+  if(authenticated===null)return <main className="login-loading">Memeriksa sesi aman...</main>
   if(!authenticated)return <Login onLogin={()=>setAuthenticated(true)}/>
+  const logout=async()=>{await fetch('/api/auth/logout',{method:'POST'});setAuthenticated(false);setDisabilities([])}
   return <div className="app-shell">
     <aside className={`sidebar ${mobileMenu?'open':''}`}><div className="brand"><div className="brand-mark"><Icon name="home" size={28}/></div><div><strong>RAMAH IKD</strong><span>Kecamatan Sagulung</span></div></div>
       <nav aria-label="Navigasi utama"><p>MENU UTAMA</p>{menu.map(i=><button key={i.id} className={page===i.id?'active':''} onClick={()=>changePage(i.id)}><Icon name={i.icon}/><span>{i.label}</span></button>)}</nav>
       <div className="security-note"><Icon name="shield"/><div><strong>Akses Terlindungi</strong><span>Sesi Admin • Audit aktif</span></div></div>
     </aside>{mobileMenu&&<button className="backdrop" aria-label="Tutup menu" onClick={()=>setMobileMenu(false)}/>} 
-    <main><header className="topbar"><button className="menu-button" onClick={()=>setMobileMenu(true)} aria-label="Buka menu"><Icon name="menu"/></button><div><p>Sistem Monitoring Pelayanan IKD</p><strong>Kecamatan Sagulung</strong></div><div className="user"><span>AD</span><div><strong>Administrator</strong><small>Operator Kecamatan</small></div><button className="logout-button" onClick={()=>setAuthenticated(false)}>Keluar</button></div></header>
+    <main><header className="topbar"><button className="menu-button" onClick={()=>setMobileMenu(true)} aria-label="Buka menu"><Icon name="menu"/></button><div><p>Sistem Monitoring Pelayanan IKD</p><strong>Kecamatan Sagulung</strong></div><div className="user"><span>AD</span><div><strong>Administrator</strong><small>Operator Kecamatan</small></div><button className="logout-button" onClick={()=>{void logout()}}>Keluar</button></div></header>
       {notice&&<div className={`toast ${notice.includes('wajib')?'error':''}`}>{notice}</div>}
       {page==='dashboard'?<Dashboard period={period} setPeriod={setPeriod} applicants={applicants} changePage={changePage} openModal={()=>setModal(true)}/>:<PageContent page={page} data={listData} query={query} setQuery={setQuery} applicants={applicants} setApplicants={setApplicants} visits={visits} setVisits={setVisits} disabilities={disabilities} setDisabilities={setDisabilities} openModal={()=>setModal(true)} exportCsv={exportCsv} notify={setNotice}/>}
       <footer><div className="footer-brand"><Icon name="home"/><strong>RAMAH IKD</strong></div><p>Layanan Kependudukan Kecamatan Sagulung</p><span>Dashboard internal • Data terlindungi • 2026</span></footer>
@@ -91,8 +95,9 @@ export default function App(){
 
 function Login({onLogin}:{onLogin:()=>void}){
   const [error,setError]=useState('')
-  function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();const data=new FormData(e.currentTarget);if(data.get('username')==='admin'&&data.get('password')==='ikdsagulung'){onLogin();return}setError('Username atau password tidak sesuai.')}
-  return <main className="login-page"><section className="login-panel"><div className="login-brand"><div className="login-government-logo"><img src="/images/logo-pemko-batam.png" alt="Logo Pemerintah Kota Batam"/></div><div><strong>RAMAH IKD</strong><span>Kecamatan Sagulung</span></div></div><div className="login-copy"><span>PORTAL INTERNAL PEGAWAI</span><h1>Pelayanan dekat,<br/>data tetap terjaga.</h1><p>Monitoring Pelayanan IKD dan Respon Kunjungan Rumah (Ramah IKD) untuk Penyandang Disabilitas, Lanjut Usia dan Berkebutuhan Khusus.</p><div className="login-security"><Icon name="shield"/><div><strong>Akses terbatas</strong><small>Aktivitas pengguna dicatat untuk kebutuhan audit.</small></div></div></div></section><section className="login-form-wrap"><form className="login-form" onSubmit={submit}><span>MASUK KE SISTEM</span><h2>Selamat datang</h2><p>Gunakan akun pegawai untuk melanjutkan.</p>{error&&<div className="login-error">{error}</div>}<label>Username<input name="username" required autoComplete="username" placeholder="Masukkan username"/></label><label>Password<input name="password" type="password" required autoComplete="current-password" placeholder="Masukkan password"/></label><button className="button primary">Masuk ke Dashboard</button><small className="login-help">Akun prototipe: <b>admin</b> / <b>ikdsagulung</b></small></form></section></main>
+  const [loading,setLoading]=useState(false)
+  async function submit(e:FormEvent<HTMLFormElement>){e.preventDefault();setLoading(true);setError('');const data=new FormData(e.currentTarget);try{const response=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:data.get('username'),password:data.get('password')})});const result=await response.json();if(!response.ok)throw new Error(result.error||'Login gagal.');onLogin()}catch(problem){setError(problem instanceof Error?problem.message:'Login gagal.')}finally{setLoading(false)}}
+  return <main className="login-page"><section className="login-panel"><div className="login-brand"><div className="login-government-logo"><img src="/images/logo-pemko-batam.png" alt="Logo Pemerintah Kota Batam"/></div><div><strong>RAMAH IKD</strong><span>Kecamatan Sagulung</span></div></div><div className="login-copy"><span>PORTAL INTERNAL PEGAWAI</span><h1>Pelayanan dekat,<br/>data tetap terjaga.</h1><p>Monitoring Pelayanan IKD dan Respon Kunjungan Rumah (Ramah IKD) untuk Penyandang Disabilitas, Lanjut Usia dan Berkebutuhan Khusus.</p><div className="login-security"><Icon name="shield"/><div><strong>Akses terbatas</strong><small>Aktivitas pengguna dicatat untuk kebutuhan audit.</small></div></div></div></section><section className="login-form-wrap"><form className="login-form" onSubmit={submit}><span>MASUK KE SISTEM</span><h2>Selamat datang</h2><p>Gunakan akun pegawai untuk melanjutkan.</p>{error&&<div className="login-error">{error}</div>}<label>Username<input name="username" required autoComplete="username" placeholder="Masukkan username"/></label><label>Password<input name="password" type="password" required autoComplete="current-password" placeholder="Masukkan password"/></label><button className="button primary" disabled={loading}>{loading?'Memeriksa...':'Masuk ke Dashboard'}</button><small className="login-help">Gunakan akun operator yang telah terdaftar.</small></form></section></main>
 }
 
 function Dashboard({period,setPeriod,applicants,changePage,openModal}:{period:string;setPeriod:(v:string)=>void;applicants:Applicant[];changePage:(p:Page)=>void;openModal:()=>void}){
@@ -122,9 +127,11 @@ function DisabilityData({data,setData,notify}:{data:DisabilityPerson[];setData:R
   const [query,setQuery]=useState('')
   const [fileName,setFileName]=useState('')
   const [invalidNik,setInvalidNik]=useState(0)
-  const filtered=data.filter(person=>`${person.name} ${person.nik} ${person.address} ${person.disability}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered=data.filter(person=>`${person.name} ${person.nikMasked} ${person.address} ${person.disability}`.toLowerCase().includes(query.toLowerCase()))
   const normalize=(value:unknown)=>String(value??'').trim().toLowerCase()
   const displayDate=(value:unknown)=>value instanceof Date?value.toISOString().slice(0,10):String(value??'').trim()
+  async function loadData(){const response=await fetch('/api/disabilities');if(!response.ok)throw new Error('Data database gagal dimuat.');const result=await response.json();setData(result.records);setInvalidNik(result.records.filter((record:DisabilityPerson)=>record.nikMasked==='NIK perlu diperiksa').length)}
+  useEffect(()=>{let active=true;fetch('/api/disabilities').then(response=>{if(!response.ok)throw new Error('Data database gagal dimuat.');return response.json()}).then(result=>{if(active){setData(result.records);setInvalidNik(result.records.filter((record:DisabilityPerson)=>record.nikMasked==='NIK perlu diperiksa').length)}}).catch(problem=>notify(problem instanceof Error?problem.message:'Data database gagal dimuat.'));return()=>{active=false}},[notify,setData])
   async function upload(file?:File){
     if(!file)return
     if(!file.name.toLowerCase().endsWith('.xlsx')){notify('File wajib berformat .xlsx.');return}
@@ -139,20 +146,23 @@ function DisabilityData({data,setData,notify}:{data:DisabilityPerson[];setData:R
       const required=['nama','nik','tempat lahir','tgl lahir','jenis kelamin','alamat','ragam disabilitas']
       if(required.some(name=>column(name)<0))throw new Error('Kolom Excel tidak sesuai format data disabilitas.')
       let badNik=0
-      const imported=rows.slice(headerIndex+1).filter(row=>String(row[column('nama')]??'').trim()).map((row,index)=>{
+      const imported:DisabilityImport[]=rows.slice(headerIndex+1).filter(row=>String(row[column('nama')]??'').trim()).map(row=>{
         const nik=String(row[column('nik')]??'').replace(/\.0$/,'').trim()
         if(!/^\d{16}$/.test(nik))badNik++
-        return {id:Date.now()+index,name:String(row[column('nama')]??'').trim(),nik,birthPlace:String(row[column('tempat lahir')]??'').trim(),birthDate:displayDate(row[column('tgl lahir')]),gender:String(row[column('jenis kelamin')]??'').trim(),address:String(row[column('alamat')]??'').trim(),disability:String(row[column('ragam disabilitas')]??'').trim()}
+        return {name:String(row[column('nama')]??'').trim(),nik,birthPlace:String(row[column('tempat lahir')]??'').trim(),birthDate:displayDate(row[column('tgl lahir')]),gender:String(row[column('jenis kelamin')]??'').trim(),address:String(row[column('alamat')]??'').trim(),disability:String(row[column('ragam disabilitas')]??'').trim()}
       })
       if(!imported.length)throw new Error('Tidak ada baris data yang dapat diimpor.')
-      setData(imported);setFileName(file.name);setInvalidNik(badNik);notify(`${imported.length} data disabilitas berhasil diimpor.`);setTimeout(()=>notify(''),3500)
+      const response=await fetch('/api/disabilities/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({records:imported})})
+      const result=await response.json()
+      if(!response.ok)throw new Error(result.error||'Data gagal disimpan ke database.')
+      await loadData();setFileName(file.name);setInvalidNik(badNik);notify(`${imported.length} data disabilitas tersimpan di PostgreSQL.`);setTimeout(()=>notify(''),3500)
     }catch(error){notify(error instanceof Error?error.message:'File Excel gagal dibaca.')}
   }
   return <div className="content inner-page"><div className="page-heading"><div><span>DATA PENDUKUNG PELAYANAN</span><h1>Data Penyandang Disabilitas</h1><p>Impor data Excel untuk mendukung layanan kunjungan rumah dan IKD.</p></div><label className="button primary upload-button"><Icon name="upload"/>Unggah Excel<input type="file" accept=".xlsx" onChange={event=>{void upload(event.target.files?.[0]);event.target.value=''}}/></label></div>
     <section className="card import-note"><Icon name="shield" size={22}/><div><strong>Diproses hanya di perangkat ini</strong><span>File tidak dikirim ke server. NIK disamarkan pada tampilan.</span></div></section>
     {data.length>0&&<section className="import-summary"><div className="card"><span>Total data</span><strong>{data.length}</strong></div><div className="card"><span>File aktif</span><strong>{fileName}</strong></div><div className="card"><span>NIK perlu diperiksa</span><strong>{invalidNik}</strong></div></section>}
     <section className="card table-card disability-table"><div className="table-tools"><label className="search"><Icon name="search"/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Cari nama, alamat, atau ragam disabilitas..."/></label><span>{filtered.length} data ditemukan</span></div>
-      {filtered.length?<div className="table-scroll"><table><thead><tr><th>Nama / NIK</th><th>Tempat, Tanggal Lahir</th><th>Jenis Kelamin</th><th>Alamat</th><th>Ragam Disabilitas</th></tr></thead><tbody>{filtered.map(person=><tr key={person.id}><td><strong>{person.name}</strong><small>{/^\d{16}$/.test(person.nik)?maskNik(person.nik):'NIK perlu diperiksa'}</small></td><td>{person.birthPlace}<small>{person.birthDate||'Tanggal tidak tersedia'}</small></td><td>{person.gender}</td><td>{person.address||'Alamat tidak tersedia'}</td><td><span className="disability-tag">{person.disability||'Belum diisi'}</span></td></tr>)}</tbody></table></div>:<div className="empty"><Icon name="users" size={34}/><strong>Belum ada data disabilitas</strong><span>Unggah file Excel dengan format data Kecamatan Sagulung.</span></div>}
+      {filtered.length?<div className="table-scroll"><table><thead><tr><th>Nama / NIK</th><th>Tempat, Tanggal Lahir</th><th>Jenis Kelamin</th><th>Alamat</th><th>Ragam Disabilitas</th></tr></thead><tbody>{filtered.map(person=><tr key={person.id}><td><strong>{person.name}</strong><small>{person.nikMasked}</small></td><td>{person.birthPlace}<small>{person.birthDate||'Tanggal tidak tersedia'}</small></td><td>{person.gender}</td><td>{person.address||'Alamat tidak tersedia'}</td><td><span className="disability-tag">{person.disability||'Belum diisi'}</span></td></tr>)}</tbody></table></div>:<div className="empty"><Icon name="users" size={34}/><strong>Belum ada data disabilitas</strong><span>Unggah file Excel dengan format data Kecamatan Sagulung.</span></div>}
     </section></div>
 }
 function ApplicantTable({data,updateStatus}:{data:Applicant[];updateStatus?:(id:number,status:Status)=>void}){return <div className="table-scroll"><table><thead><tr><th>Pemohon</th><th>Kelurahan</th><th>Layanan</th><th>Tanggal</th><th>Status</th>{updateStatus&&<th>Aksi</th>}</tr></thead><tbody>{data.map(a=><tr key={a.id}><td><strong>{a.name}</strong><small>{maskNik(a.nik)}</small></td><td>{a.village}</td><td>{a.service}</td><td>{niceDate(a.date)}</td><td><span className={`badge ${a.status.toLowerCase().replace(' ','-')}`}>{a.status}</span></td>{updateStatus&&<td><select className="status-select" value={a.status} onChange={e=>updateStatus(a.id,e.target.value as Status)} aria-label={`Ubah status ${a.name}`}><option>Menunggu</option><option>Dalam Proses</option><option>Selesai</option></select></td>}</tr>)}</tbody></table></div>}
