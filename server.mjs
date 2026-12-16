@@ -168,7 +168,8 @@ app.get('/api/events', requireSession, (request, response) => {
   response.flushHeaders()
   response.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`)
   eventClients.add(response)
-  request.on('close', () => eventClients.delete(response))
+  const heartbeat = setInterval(() => response.write(': active\n\n'), 25000)
+  request.on('close', () => { clearInterval(heartbeat); eventClients.delete(response) })
 })
 
 app.get('/api/applicants', requireSession, async (_, response, next) => {
