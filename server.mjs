@@ -62,6 +62,38 @@ await pool.query(`
   )
 `)
 await pool.query('CREATE INDEX IF NOT EXISTS elderly_people_name_idx ON elderly_people (LOWER(name))')
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS applicants (
+    id BIGSERIAL PRIMARY KEY,
+    nik_encrypted TEXT NOT NULL,
+    name TEXT NOT NULL,
+    village TEXT NOT NULL,
+    service TEXT NOT NULL,
+    service_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    status TEXT NOT NULL DEFAULT 'Menunggu' CHECK (status IN ('Menunggu','Dalam Proses','Selesai')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )
+`)
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS home_visits (
+    id BIGSERIAL PRIMARY KEY,
+    nik_encrypted TEXT NOT NULL,
+    name TEXT NOT NULL,
+    age INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    address TEXT NOT NULL,
+    village TEXT NOT NULL,
+    companion TEXT NOT NULL,
+    phone_encrypted TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    schedule TEXT NOT NULL DEFAULT '',
+    officer TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Menunggu Verifikasi' CHECK (status IN ('Menunggu Verifikasi','Dijadwalkan','Ditolak','Selesai')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )
+`)
 
 const hmac = (value) => crypto.createHmac('sha256', process.env.SESSION_SECRET).update(value).digest('base64url')
 const safeEqual = (left, right) => {
@@ -106,6 +138,11 @@ const maskNik = (nik) => /^\d{16}$/.test(nik) ? `${nik.slice(0, 4)}••••�
 const maskPhone = (phone) => phone ? `${phone.slice(0, 4)}••••${phone.slice(-3)}` : 'Tidak tersedia'
 const clean = (value, max) => String(value ?? '').trim().slice(0, max)
 const loginAttempts = new Map()
+const eventClients = new Set()
+const broadcast = (type) => {
+  const message = `data: ${JSON.stringify({ type, at: Date.now() })}\n\n`
+  for (const response of eventClients) response.write(message)
+}
 
 app.post('/api/auth/login', (request, response) => {
   const ip = request.ip
@@ -125,6 +162,85 @@ app.post('/api/auth/login', (request, response) => {
 })
 app.get('/api/auth/me', (request, response) => response.json({ authenticated: Boolean(readSession(request)) }))
 app.post('/api/auth/logout', (_, response) => { response.clearCookie('ikd_session', { path: '/' }); response.json({ authenticated: false }) })
+
+app.get('/api/events', requireSession, (request, response) => {
+  response.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive' })
+  response.flushHeaders()
+  response.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`)
+  eventClients.add(response)
+  request.on('close', () => eventClients.delete(response))
+})
+
+app.get('/api/applicants', requireSession, async (_, response, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT id, name, village, service, service_date AS date, status, nik_encrypted AS "nikEncrypted"
+      FROM applicants ORDER BY created_at DESC`)
+    response.json({ records: rows.map(({ nikEncrypted, ...row }) => ({ ...row, date: String(row.date).slice(0, 10), nikMasked: maskNik(decryptNik(nikEncrypted)) })) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/applicants', requireSession, async (request, response, next) => {
+  try {
+    const nik = clean(request.body?.nik, 32)
+    const name = clean(request.body?.name, 200)
+    const village = clean(request.body?.village, 120)
+    const service = clean(request.body?.service, 160)
+    if (!/^\d{16}$/.test(nik) || !name || !village || !service) return response.status(400).json({ error: 'Data pemohon belum lengkap.' })
+    const { rows } = await pool.query(`INSERT INTO applicants (nik_encrypted,name,village,service)
+      VALUES ($1,$2,$3,$4) RETURNING id,name,village,service,service_date AS date,status`, [encryptNik(nik), name, village, service])
+    broadcast('applicants')
+    response.status(201).json({ record: { ...rows[0], date: String(rows[0].date).slice(0, 10), nikMasked: maskNik(nik) } })
+  } catch (error) { next(error) }
+})
+
+app.patch('/api/applicants/:id', requireSession, async (request, response, next) => {
+  try {
+    const status = clean(request.body?.status, 30)
+    if (!['Menunggu','Dalam Proses','Selesai'].includes(status)) return response.status(400).json({ error: 'Status pelayanan tidak valid.' })
+    const result = await pool.query('UPDATE applicants SET status=$1,updated_at=NOW() WHERE id=$2', [status, request.params.id])
+    if (!result.rowCount) return response.status(404).json({ error: 'Data pemohon tidak ditemukan.' })
+    broadcast('applicants')
+    response.json({ updated: true })
+  } catch (error) { next(error) }
+})
+
+app.get('/api/visits', requireSession, async (_, response, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT id,name,age,category,address,village,companion,note,schedule,officer,status,
+      nik_encrypted AS "nikEncrypted",phone_encrypted AS "phoneEncrypted" FROM home_visits ORDER BY created_at DESC`)
+    response.json({ records: rows.map(({ nikEncrypted, phoneEncrypted, ...row }) => ({ ...row, nikMasked: maskNik(decryptNik(nikEncrypted)), phoneMasked: maskPhone(decryptNik(phoneEncrypted)) })) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/visits', requireSession, async (request, response, next) => {
+  try {
+    const nik = clean(request.body?.nik, 32)
+    const phone = clean(request.body?.phone, 30).replace(/\D/g, '')
+    const values = {
+      name: clean(request.body?.name, 200), age: Number(request.body?.age), category: clean(request.body?.category, 100),
+      address: clean(request.body?.address, 1000), village: clean(request.body?.village, 120), companion: clean(request.body?.companion, 200), note: clean(request.body?.note, 1000),
+    }
+    if (!/^\d{16}$/.test(nik) || phone.length < 10 || !values.name || !values.address || !values.village || !values.companion || !Number.isInteger(values.age) || values.age < 1 || values.age > 120) return response.status(400).json({ error: 'Data kunjungan belum lengkap.' })
+    const { rows } = await pool.query(`INSERT INTO home_visits (nik_encrypted,name,age,category,address,village,companion,phone_encrypted,note)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,name,age,category,address,village,companion,note,schedule,officer,status`,
+    [encryptNik(nik), values.name, values.age, values.category, values.address, values.village, values.companion, encryptNik(phone), values.note])
+    broadcast('visits')
+    response.status(201).json({ record: { ...rows[0], nikMasked: maskNik(nik), phoneMasked: maskPhone(phone) } })
+  } catch (error) { next(error) }
+})
+
+app.patch('/api/visits/:id', requireSession, async (request, response, next) => {
+  try {
+    const status = clean(request.body?.status, 40)
+    const schedule = clean(request.body?.schedule, 60)
+    const officer = clean(request.body?.officer, 160)
+    if (!['Menunggu Verifikasi','Dijadwalkan','Ditolak','Selesai'].includes(status)) return response.status(400).json({ error: 'Status kunjungan tidak valid.' })
+    const result = await pool.query('UPDATE home_visits SET status=$1,schedule=$2,officer=$3,updated_at=NOW() WHERE id=$4', [status, schedule, officer, request.params.id])
+    if (!result.rowCount) return response.status(404).json({ error: 'Data kunjungan tidak ditemukan.' })
+    broadcast('visits')
+    response.json({ updated: true })
+  } catch (error) { next(error) }
+})
 
 app.get('/api/disabilities', requireSession, async (_, response, next) => {
   try {
@@ -166,6 +282,7 @@ app.post('/api/disabilities/import', requireSession, async (request, response, n
       [sourceHash, validNik ? nikHash(nik) : null, validNik ? encryptNik(nik) : null, validNik, values.name, values.birthPlace, values.birthDate, values.gender, values.address, values.disability])
     }
     await client.query('COMMIT')
+    broadcast('disabilities')
     response.json({ imported: records.length, invalidNik })
   } catch (error) { await client.query('ROLLBACK'); next(error) } finally { client.release() }
 })
@@ -213,6 +330,7 @@ app.post('/api/elderly/import', requireSession, async (request, response, next) 
       [sourceHash, nikHash(nik), encryptNik(nik), values.name, values.address, values.birthDate, values.age, values.gender, values.phone ? encryptNik(values.phone) : null, values.healthNotes])
     }
     await client.query('COMMIT')
+    broadcast('elderly')
     response.json({ imported: records.length - skipped, skipped })
   } catch (error) { await client.query('ROLLBACK'); next(error) } finally { client.release() }
 })
