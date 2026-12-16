@@ -44,6 +44,24 @@ await pool.query(`
   )
 `)
 await pool.query('CREATE INDEX IF NOT EXISTS disability_people_name_idx ON disability_people (LOWER(name))')
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS elderly_people (
+    id BIGSERIAL PRIMARY KEY,
+    source_hash TEXT NOT NULL UNIQUE,
+    nik_hash TEXT NOT NULL UNIQUE,
+    nik_encrypted TEXT NOT NULL,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL DEFAULT '',
+    birth_date TEXT NOT NULL DEFAULT '',
+    age INTEGER,
+    gender TEXT NOT NULL DEFAULT '',
+    phone_encrypted TEXT,
+    health_notes TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )
+`)
+await pool.query('CREATE INDEX IF NOT EXISTS elderly_people_name_idx ON elderly_people (LOWER(name))')
 
 const hmac = (value) => crypto.createHmac('sha256', process.env.SESSION_SECRET).update(value).digest('base64url')
 const safeEqual = (left, right) => {
@@ -85,6 +103,7 @@ const decryptNik = (value) => {
 }
 const nikHash = (nik) => crypto.createHmac('sha256', nikKey).update(nik).digest('hex')
 const maskNik = (nik) => /^\d{16}$/.test(nik) ? `${nik.slice(0, 4)}••••••••${nik.slice(-4)}` : 'NIK perlu diperiksa'
+const maskPhone = (phone) => phone ? `${phone.slice(0, 4)}••••${phone.slice(-3)}` : 'Tidak tersedia'
 const clean = (value, max) => String(value ?? '').trim().slice(0, max)
 const loginAttempts = new Map()
 
@@ -148,6 +167,53 @@ app.post('/api/disabilities/import', requireSession, async (request, response, n
     }
     await client.query('COMMIT')
     response.json({ imported: records.length, invalidNik })
+  } catch (error) { await client.query('ROLLBACK'); next(error) } finally { client.release() }
+})
+
+app.get('/api/elderly', requireSession, async (_, response, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT id, name, address, birth_date AS "birthDate", age, gender,
+      nik_encrypted AS "nikEncrypted", phone_encrypted AS "phoneEncrypted", health_notes AS "healthNotes"
+      FROM elderly_people ORDER BY name`)
+    const records = rows.map(({ nikEncrypted, phoneEncrypted, ...row }) => ({
+      ...row,
+      nikMasked: maskNik(decryptNik(nikEncrypted)),
+      phoneMasked: phoneEncrypted ? maskPhone(decryptNik(phoneEncrypted)) : 'Tidak tersedia',
+    }))
+    response.json({ records })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/elderly/import', requireSession, async (request, response, next) => {
+  const records = request.body?.records
+  if (!Array.isArray(records) || !records.length || records.length > 5000) return response.status(400).json({ error: 'Jumlah data tidak valid.' })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    let skipped = 0
+    for (const item of records) {
+      const name = clean(item.name, 200)
+      const nik = clean(item.nik, 32)
+      if (!name || !/^\d{16}$/.test(nik)) { skipped++; continue }
+      const values = {
+        name,
+        address: clean(item.address, 1000),
+        birthDate: clean(item.birthDate, 30),
+        age: Number.isInteger(Number(item.age)) ? Math.min(150, Math.max(0, Number(item.age))) : null,
+        gender: clean(item.gender, 40),
+        phone: clean(item.phone, 30).replace(/\D/g, ''),
+        healthNotes: clean(item.healthNotes, 1000),
+      }
+      const sourceHash = nikHash(JSON.stringify({ nik, ...values }))
+      await client.query(`INSERT INTO elderly_people
+        (source_hash, nik_hash, nik_encrypted, name, address, birth_date, age, gender, phone_encrypted, health_notes)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        ON CONFLICT (nik_hash) DO UPDATE SET source_hash=EXCLUDED.source_hash, nik_encrypted=EXCLUDED.nik_encrypted, name=EXCLUDED.name, address=EXCLUDED.address, birth_date=EXCLUDED.birth_date,
+          age=EXCLUDED.age, gender=EXCLUDED.gender, phone_encrypted=EXCLUDED.phone_encrypted, health_notes=EXCLUDED.health_notes, updated_at=NOW()`,
+      [sourceHash, nikHash(nik), encryptNik(nik), values.name, values.address, values.birthDate, values.age, values.gender, values.phone ? encryptNik(values.phone) : null, values.healthNotes])
+    }
+    await client.query('COMMIT')
+    response.json({ imported: records.length - skipped, skipped })
   } catch (error) { await client.query('ROLLBACK'); next(error) } finally { client.release() }
 })
 
